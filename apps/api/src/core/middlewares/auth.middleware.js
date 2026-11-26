@@ -1,20 +1,19 @@
 import jwt from "jsonwebtoken";
 import { ZodError } from "zod";
-import User from "../../modules/auth/auth.model.js";
+import UserModel from "../../modules/auth/auth.model.js";
+import { env } from "../../config/env.js";
+
 export const validate = (schema) => (req, _res, next) => {
   try {
-    // Parse only the slices defined by the schema (body, params, query).
     schema.parse({
       body: req.body,
       query: req.query,
       params: req.params,
     });
-
     next();
   } catch (err) {
     if (err instanceof ZodError) {
       const errors = err.issues.map((issue) => ({
-        // ← .issues not .errors
         field: issue.path.slice(1).join("."),
         message: issue.message,
       }));
@@ -24,29 +23,24 @@ export const validate = (schema) => (req, _res, next) => {
       validationError.errors = errors;
       return next(validationError);
     }
-
     next(err);
   }
 };
 
 export const protect = async (req, _res, next) => {
-  // 1. Extract token ----------------------------------------------------------
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith("Bearer ")) {
-    const error = new Error(
-      "You are not logged in. Please log in to gain access.",
-    );
+    const error = new Error("You are not logged in. Please log in to gain access.");
     error.statusCode = 401;
     return next(error);
   }
 
   const token = authHeader.split(" ")[1];
 
-  // 2. Verify token -----------------------------------------------------------
   let decoded;
   try {
-    decoded = jwt.verify(token, process.env.JWT_SECRET);
+    decoded = jwt.verify(token, env.JWT_ACCESS_SECRET);
   } catch (err) {
     const isExpired = err.name === "TokenExpiredError";
     const message = isExpired
@@ -58,19 +52,14 @@ export const protect = async (req, _res, next) => {
     return next(error);
   }
 
-  // 3. Confirm user still exists & is active ----------------------------------
-  // `active` is hidden by default (select: false), so we re-select it here.
-  const currentUser = await User.findById(decoded.id).select("+active");
+  const currentUser = await UserModel.findById(decoded.id);
 
-  if (!currentUser || !currentUser.active) {
-    const error = new Error(
-      "The account associated with this token no longer exists or has been deactivated.",
-    );
+  if (!currentUser) {
+    const error = new Error("The account associated with this token no longer exists.");
     error.statusCode = 401;
     return next(error);
   }
 
-  // 4. Grant access -----------------------------------------------------------
   req.user = currentUser;
   next();
 };
@@ -78,13 +67,12 @@ export const protect = async (req, _res, next) => {
 export const restrictTo =
   (...roles) =>
   (req, _res, next) => {
-    if (!roles.includes(req.user.role)) {
+    if (!req.user || !roles.includes(req.user.role)) {
       const error = new Error(
-        `Access denied. This action is restricted to: ${roles.join(", ")}.`,
+        `Access denied. This action is restricted to: ${roles.join(", ")}.`
       );
       error.statusCode = 403;
       return next(error);
     }
-
     next();
   };

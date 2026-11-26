@@ -1,43 +1,44 @@
-import mongoose from "mongoose";
+import pg from "pg";
 import { env } from "./env.js";
 
-const RETRY_ATTEMPTS = 5;
-const RETRY_DELAY_MS = 5000;
+const { Pool } = pg;
 
-async function connectWithRetry(attempt = 1) {
+export const pool = new Pool(
+  env.DATABASE_URL
+    ? { connectionString: env.DATABASE_URL }
+    : {
+        host: env.PGHOST,
+        port: env.PGPORT,
+        database: env.PGDATABASE,
+        user: env.PGUSER,
+        password: env.PGPASSWORD,
+        max: 20,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 5000,
+      }
+);
+
+pool.on("error", (err) => {
+  console.error("Unexpected error on idle PostgreSQL client", err);
+});
+
+export async function connectDatabase() {
   try {
-    await mongoose.connect(env.MONGODB_URI, {
-      // Connection pool — enough for an MVP, tune later with real traffic
-      maxPoolSize: 10,
-      serverSelectionTimeoutMS: 5000,
-      socketTimeoutMS: 45000,
-    });
-    console.log(`✅ MongoDB connected [${env.NODE_ENV}]`);
+    const client = await pool.connect();
+    const res = await client.query("SELECT current_database(), current_user;");
+    client.release();
+    console.log(`✅ PostgreSQL connected [DB: ${res.rows[0].current_database}, User: ${res.rows[0].current_user}]`);
   } catch (error) {
-    if (attempt >= RETRY_ATTEMPTS) {
-      console.error("❌ MongoDB connection failed after max retries. Exiting.");
-      process.exit(1);
-    }
-    console.warn(
-      `⚠️  MongoDB connection attempt ${attempt} failed. Retrying in ${RETRY_DELAY_MS / 1000}s...`,
-    );
-    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
-    return connectWithRetry(attempt + 1);
+    console.error("❌ PostgreSQL connection failed:", error.message);
+    throw error;
   }
 }
 
-export async function connectDatabase() {
-  mongoose.connection.on("disconnected", () => {
-    console.warn("⚠️  MongoDB disconnected.");
-  });
-  mongoose.connection.on("error", (err) => {
-    console.error("MongoDB error:", err);
-  });
-
-  await connectWithRetry();
+export async function disconnectDatabase() {
+  await pool.end();
+  console.log("PostgreSQL pool closed gracefully.");
 }
 
-export async function disconnectDatabase() {
-  await mongoose.disconnect();
-  console.log("MongoDB disconnected gracefully.");
+export async function query(text, params) {
+  return pool.query(text, params);
 }

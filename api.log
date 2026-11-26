@@ -1,0 +1,3 @@
+✅ Redis connected for distributed seat locks
+✅ PostgreSQL connected [DB: bus_ticketing, User: postgres]
+🚀 Server running on port 4000 [development]

@@ -1,191 +1,38 @@
-import mongoose from "mongoose";
+import { query } from "../../config/db.js";
 import bcrypt from "bcryptjs";
-import crypto from "crypto";
+import { env } from "../../config/env.js";
 
-// ---------------------------------------------------------------------------
-// Schema Definition
-// ---------------------------------------------------------------------------
-
-const userSchema = new mongoose.Schema(
-  {
-    name: {
-      type: String,
-      required: [true, "A user must have a name."],
-      trim: true,
-      maxlength: [60, "Name must not exceed 60 characters."],
-    },
-
-    email: {
-      type: String,
-      required: [true, "A user must have an email address."],
-      unique: true,
-      lowercase: true,
-      trim: true,
-      match: [/^\S+@\S+\.\S+$/, "Please provide a valid email address."],
-    },
-
-    password: {
-      type: String,
-      required: [true, "A user must have a password."],
-      minlength: [8, "Password must be at least 8 characters long."],
-      select: false,
-    },
-
-    role: {
-      type: String,
-      enum: ["passenger", "operator", "admin"],
-      default: "passenger",
-    },
-
-    active: {
-      type: Boolean,
-      default: true,
-      select: false,
-    },
-
-    // -----------------------------------------------------------------------
-    // Email Verification
-    // -----------------------------------------------------------------------
-
-    isVerified: {
-      type: Boolean,
-      default: false,
-    },
-
-    emailVerifyToken: String,
-
-    emailVerifyExpire: Date,
-
-    // -----------------------------------------------------------------------
-    // Password Reset
-    // -----------------------------------------------------------------------
-
-    resetPasswordToken: String,
-
-    resetPasswordExpire: Date,
-
-    // -----------------------------------------------------------------------
-    // Login Protection
-    // -----------------------------------------------------------------------
-
-    loginAttempts: {
-      type: Number,
-      default: 0,
-      select: false,
-    },
-
-    lockUntil: {
-      type: Date,
-      select: false,
-    },
+export const UserModel = {
+  async findByEmail(email) {
+    const res = await query(
+      "SELECT id, name, email, password, role, created_at, updated_at FROM users WHERE email = $1 LIMIT 1;",
+      [email.toLowerCase().trim()]
+    );
+    return res.rows[0] || null;
   },
-  {
-    timestamps: true,
+
+  async findById(id) {
+    const res = await query(
+      "SELECT id, name, email, role, created_at, updated_at FROM users WHERE id = $1 LIMIT 1;",
+      [id]
+    );
+    return res.rows[0] || null;
   },
-);
 
-// ---------------------------------------------------------------------------
-// Indexes
-// ---------------------------------------------------------------------------
+  async create({ name, email, password, role = "passenger" }) {
+    const hashedPassword = await bcrypt.hash(password, env.BCRYPT_SALT_ROUNDS);
+    const res = await query(
+      `INSERT INTO users (name, email, password, role)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, name, email, role, created_at, updated_at;`,
+      [name.trim(), email.toLowerCase().trim(), hashedPassword, role]
+    );
+    return res.rows[0];
+  },
 
-userSchema.index({ role: 1, active: 1 });
-
-// ---------------------------------------------------------------------------
-// Password Hashing
-// ---------------------------------------------------------------------------
-// userSchema.pre("save", async function () {
-//   if (!this.isModified("password")) return;
-//   this.password = await bcrypt.hash(this.password, 12);
-// });
-// Change your password hashing block to look exactly like this:
-// ---------------------------------------------------------------------------
-// Password Hashing (Modern Async Syntax)
-// ---------------------------------------------------------------------------
-userSchema.pre("save", async function () {
-  // If the password wasn't modified, do nothing and return out of the async execution block
-  if (!this.isModified("password")) return;
-
-  // Hash the password directly onto the document
-  this.password = await bcrypt.hash(this.password, 12);
-});
-
-// ---------------------------------------------------------------------------
-// Instance Methods
-// ---------------------------------------------------------------------------
-
-userSchema.methods.correctPassword = async function (
-  candidatePassword,
-  userPassword,
-) {
-  return bcrypt.compare(candidatePassword, userPassword);
+  async verifyPassword(plainPassword, hashedPassword) {
+    return bcrypt.compare(plainPassword, hashedPassword);
+  },
 };
 
-// ---------------------------------------------------------------------------
-// Email Verification Token
-// ---------------------------------------------------------------------------
-
-userSchema.methods.createEmailVerifyToken = function () {
-  const verifyToken = crypto.randomBytes(32).toString("hex");
-
-  this.emailVerifyToken = crypto
-    .createHash("sha256")
-    .update(verifyToken)
-    .digest("hex");
-
-  this.emailVerifyExpire = Date.now() + 10 * 60 * 1000;
-
-  return verifyToken;
-};
-
-// ---------------------------------------------------------------------------
-// Password Reset Token
-// ---------------------------------------------------------------------------
-
-userSchema.methods.createResetPasswordToken = function () {
-  const resetToken = crypto.randomBytes(32).toString("hex");
-
-  this.resetPasswordToken = crypto
-    .createHash("sha256")
-    .update(resetToken)
-    .digest("hex");
-
-  this.resetPasswordExpire = Date.now() + 10 * 60 * 1000;
-
-  return resetToken;
-};
-
-// ---------------------------------------------------------------------------
-// Login Attempts
-// ---------------------------------------------------------------------------
-
-userSchema.methods.incrementLoginAttempts = async function (
-  maxAttempts,
-  lockTimeMs,
-) {
-  this.loginAttempts += 1;
-
-  if (this.loginAttempts >= maxAttempts) {
-    this.lockUntil = Date.now() + lockTimeMs;
-  }
-
-  await this.save({
-    validateBeforeSave: false,
-  });
-};
-
-userSchema.methods.resetLoginAttempts = async function () {
-  this.loginAttempts = 0;
-  this.lockUntil = undefined;
-
-  await this.save({
-    validateBeforeSave: false,
-  });
-};
-
-// ---------------------------------------------------------------------------
-// Model
-// ---------------------------------------------------------------------------
-
-const User = mongoose.model("User", userSchema);
-
-export default User;
+export default UserModel;
